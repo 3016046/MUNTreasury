@@ -6,15 +6,20 @@ import muntreasury.logic.Ledger;
 import muntreasury.web.Auth;
 import muntreasury.web.WebServer;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Starts the MUN Treasury website.
  *
- * Settings come from environment variables:
+ * Settings come from environment variables, or from a .env.local / .env file in the folder the app
+ * is started from (handy on your own computer; those files are never committed to git):
  *   DATABASE_URL     the PostgreSQL database to use. If it is not set, a local SQLite file is used instead.
  *   EDITOR_PASSWORD  password that can view and change the books
  *   VIEWER_PASSWORD  password that can only view
@@ -22,6 +27,8 @@ import java.util.Base64;
  *   PORT             web port (default 7070)
  */
 public class App {
+    private static final Map<String, String> FILE_SETTINGS = loadSettingsFiles();
+
     public static void main(String[] args) {
         String databaseUrl = env("DATABASE_URL");
         boolean local = databaseUrl == null;
@@ -66,8 +73,48 @@ public class App {
         }
     }
 
+    /** Reads KEY=value lines from .env.local and .env. Real environment variables take priority. */
+    private static Map<String, String> loadSettingsFiles() {
+        Map<String, String> settings = new HashMap<>();
+        for (String fileName : new String[]{".env.local", ".env"}) {
+            Path file = Path.of(fileName);
+            if (!Files.isRegularFile(file)) {
+                continue;
+            }
+            try {
+                for (String line : Files.readAllLines(file)) {
+                    String text = line.trim();
+                    if (text.isEmpty() || text.startsWith("#")) {
+                        continue;
+                    }
+                    if (text.startsWith("export ")) {
+                        text = text.substring(7).trim();
+                    }
+                    int eq = text.indexOf('=');
+                    if (eq <= 0) {
+                        continue;
+                    }
+                    String key = text.substring(0, eq).trim();
+                    String value = text.substring(eq + 1).trim();
+                    if (value.length() >= 2 && (value.startsWith("\"") && value.endsWith("\"")
+                            || value.startsWith("'") && value.endsWith("'"))) {
+                        value = value.substring(1, value.length() - 1);
+                    }
+                    settings.putIfAbsent(key, value);
+                }
+                System.out.println("Read settings from " + fileName);
+            } catch (IOException e) {
+                System.out.println("Could not read " + fileName + ": " + e.getMessage());
+            }
+        }
+        return settings;
+    }
+
     private static String env(String name) {
         String value = System.getenv(name);
+        if (value == null) {
+            value = FILE_SETTINGS.get(name);
+        }
         return value == null || value.isBlank() ? null : value.trim();
     }
 

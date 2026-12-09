@@ -40,3 +40,8 @@ build/
 ### MUN Treasury local data ###
 data/
 *.db
+
+### Secrets (database passwords) - never commit ###
+.env
+.env.*
+.neon

@@ -3,3 +3,6 @@ data/
 .git/
 .idea/
 *.db
+.env
+.env.*
+.neon

@@ -72,6 +72,11 @@ public class DatabaseManager implements AutoCloseable {
      * form that hosting sites such as Neon give you, or a plain "jdbc:postgresql://..." URL.
      */
     public static DatabaseManager postgres(String url) {
+        if (!url.startsWith("postgresql://") && !url.startsWith("postgres://") && !url.startsWith("jdbc:postgresql:")) {
+            throw new DataException("DATABASE_URL should be a PostgreSQL address starting with postgresql:// "
+                    + "(copy it from Neon's Connect button), but it starts with \""
+                    + url.substring(0, Math.min(url.length(), 12)) + "\"", null);
+        }
         if (url.startsWith("jdbc:")) {
             return new DatabaseManager(url, new Properties(), "PostgreSQL");
         }

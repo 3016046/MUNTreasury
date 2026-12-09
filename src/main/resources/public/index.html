@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MUN Treasury</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+
+<!-- Login screen -->
+<div id="loginScreen" class="login-screen" hidden>
+  <form id="loginForm" class="card login-card">
+    <div class="logo">$</div>
+    <h1>MUN Treasury</h1>
+    <p class="muted">Model UN club transaction history</p>
+    <label>Club password
+      <input id="loginPassword" type="password" autocomplete="current-password" required>
+    </label>
+    <label>Your name
+      <input id="loginName" type="text" autocomplete="name" maxlength="40" placeholder="Needed if you'll make changes">
+    </label>
+    <p id="loginError" class="error" hidden></p>
+    <button type="submit" class="primary wide">Log in</button>
+    <p class="hint">Ask the club treasurer for the password. The <strong>viewer</strong> password lets you see everything;
+      the <strong>editor</strong> password also lets you add and change transactions.</p>
+  </form>
+</div>
+
+<!-- Main app -->
+<div id="appScreen" hidden>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo small">$</div>
+      <div>
+        <h1>MUN Treasury</h1>
+        <p class="muted">Model UN club transaction history</p>
+      </div>
+    </div>
+    <div class="total">
+      <span class="muted">Club total</span>
+      <strong id="clubTotal">–</strong>
+    </div>
+    <div class="user">
+      <span id="whoAmI" class="badge"></span>
+      <button id="themeButton" class="ghost icon" type="button" title="Switch light/dark mode" aria-label="Switch light/dark mode">◐</button>
+      <button id="logoutButton" class="ghost" type="button">Log out</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="card members-panel">
+      <h2>Who holds the money</h2>
+      <ul id="memberList" class="member-list"></ul>
+      <p id="noMembers" class="muted small" hidden>No members yet.</p>
+      <form id="addMemberForm" class="add-member editor-only">
+        <input id="newMemberName" type="text" maxlength="60" placeholder="New member's name" aria-label="New member's name">
+        <button type="submit">Add</button>
+      </form>
+      <p class="muted small">Tap a member to see only their transactions.</p>
+    </aside>
+
+    <section class="card content">
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="transactions" role="tab">Transactions</button>
+        <button type="button" class="tab" data-tab="reports" role="tab">Reports</button>
+        <button type="button" class="tab" data-tab="history" role="tab">Edit history</button>
+      </nav>
+
+      <!-- Transactions tab -->
+      <div id="tab-transactions" class="tab-panel">
+        <div class="new-buttons editor-only">
+          <button type="button" class="primary" data-new="INCOME">+ Income</button>
+          <button type="button" data-new="EXPENSE">− Expense</button>
+          <button type="button" data-new="TRANSFER">⇄ Transfer</button>
+        </div>
+
+        <details id="filters" class="filters">
+          <summary>Filter &amp; sort <span id="filterCount" class="pill" hidden></span></summary>
+          <div class="filter-grid">
+            <label>Member <select id="fMember"><option value="">All members</option></select></label>
+            <label>Type
+              <select id="fType">
+                <option value="">All types</option>
+                <option value="INCOME">Income</option>
+                <option value="EXPENSE">Expense</option>
+                <option value="TRANSFER">Transfer</option>
+              </select>
+            </label>
+            <label>Category <select id="fCategory"><option value="">All categories</option></select></label>
+            <label>Sort <select id="fSort"></select></label>
+            <label>From <input id="fFrom" type="date"></label>
+            <label>To <input id="fTo" type="date"></label>
+            <label>Min $ <input id="fMin" type="text" inputmode="decimal" placeholder="0.00"></label>
+            <label>Max $ <input id="fMax" type="text" inputmode="decimal" placeholder="Any"></label>
+            <label class="span2">Search <input id="fText" type="search" placeholder="Notes, names, categories…"></label>
+            <label class="check"><input id="fVoided" type="checkbox"> Show voided &amp; edited</label>
+            <button id="clearFilters" type="button" class="ghost">Clear filters</button>
+          </div>
+        </details>
+
+        <div class="list-head">
+          <span id="txCount" class="muted"></span>
+          <a id="exportTx" class="button ghost" href="#" download>Export CSV</a>
+        </div>
+        <div class="table-wrap">
+          <table class="tx-table">
+            <thead>
+            <tr><th>#</th><th>Date</th><th>Type</th><th>Category</th><th>Member(s)</th><th class="num">Amount</th><th>Note</th><th>Status</th><th class="editor-only"></th></tr>
+            </thead>
+            <tbody id="txBody"></tbody>
+          </table>
+          <p id="noTx" class="empty" hidden>No transactions match.</p>
+        </div>
+      </div>
+
+      <!-- Reports tab -->
+      <div id="tab-reports" class="tab-panel" hidden>
+        <div class="list-head">
+          <label class="inline">Group
+            <select id="reportGroup">
+              <option value="category">By category</option>
+              <option value="month">By month</option>
+            </select>
+          </label>
+          <a id="exportReport" class="button ghost" href="#" download>Export CSV</a>
+        </div>
+        <div class="report-totals" id="reportTotals"></div>
+        <div class="legend"><span class="swatch income"></span>Income <span class="swatch expense"></span>Expenses</div>
+        <div id="chart" class="chart"></div>
+        <div class="table-wrap">
+          <table class="report-table">
+            <thead><tr><th id="reportLabel">Category</th><th class="num">Income</th><th class="num">Expenses</th><th class="num">Net</th></tr></thead>
+            <tbody id="reportBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- History tab -->
+      <div id="tab-history" class="tab-panel" hidden>
+        <p class="muted">Every change is recorded here. Edited and voided transactions are never erased —
+          tick "Show voided &amp; edited" in the filters to see them.</p>
+        <ul id="historyList" class="history"></ul>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Add / edit transaction -->
+<dialog id="txDialog" class="dialog">
+  <form id="txForm" method="dialog">
+    <h2 id="txTitle">New transaction</h2>
+    <label>Type
+      <select id="txType">
+        <option value="INCOME">Income</option>
+        <option value="EXPENSE">Expense</option>
+        <option value="TRANSFER">Transfer</option>
+      </select>
+    </label>
+    <div class="two">
+      <label>Date <input id="txDate" type="date" required></label>
+      <label>Amount ($) <input id="txAmount" type="text" inputmode="decimal" placeholder="0.00" required></label>
+    </div>
+    <label id="txCategoryRow">Category <select id="txCategory"></select></label>
+    <label><span id="txMemberLabel">Now held by</span> <select id="txMember"></select></label>
+    <label id="txToRow">To <select id="txTo"></select></label>
+    <label>Note <input id="txNote" type="text" maxlength="500" placeholder="e.g. Dues from Alex Kim"></label>
+    <label id="txReasonRow">Reason for the change <input id="txReason" type="text" maxlength="200" placeholder="e.g. receipt total was higher"></label>
+    <p id="txError" class="error" hidden></p>
+    <div class="dialog-buttons">
+      <button type="button" id="txCancel" class="ghost">Cancel</button>
+      <button type="submit" id="txSave" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Confirm (void / remove) -->
+<dialog id="confirmDialog" class="dialog">
+  <form id="confirmForm" method="dialog">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmText"></p>
+    <label id="confirmReasonRow">Reason (optional) <input id="confirmReason" type="text" maxlength="200"></label>
+    <p id="confirmError" class="error" hidden></p>
+    <div class="dialog-buttons">
+      <button type="button" id="confirmCancel" class="ghost">Cancel</button>
+      <button type="submit" id="confirmOk" class="danger">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

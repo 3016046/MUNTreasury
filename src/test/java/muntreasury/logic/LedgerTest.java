@@ -23,8 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/** Tests the balance and validation rules. Runs on SQLite; PostgresLedgerTest runs the same tests on PostgreSQL. */
 class LedgerTest {
     private static final LocalDate DAY = LocalDate.of(2026, 9, 15);
+    private static final String A = "Tester";
 
     @TempDir
     Path tempDir;
@@ -34,12 +36,17 @@ class LedgerTest {
     private Member alex;
     private Member sam;
 
+    /** Opens the database the tests use. Called again in dataSurvivesRestart to reopen the same one. */
+    protected DatabaseManager openDatabase() {
+        return DatabaseManager.sqlite(tempDir.resolve("test.db"));
+    }
+
     @BeforeEach
     void setUp() throws Exception {
-        db = new DatabaseManager(tempDir.resolve("test.db"));
+        db = openDatabase();
         ledger = new Ledger(db);
-        alex = ledger.addMember("Alex");
-        sam = ledger.addMember("Sam");
+        alex = ledger.addMember("Alex", A);
+        sam = ledger.addMember("Sam", A);
     }
 
     @AfterEach
@@ -53,7 +60,7 @@ class LedgerTest {
 
     @Test
     void incomeIncreasesBalanceAndClubTotal() throws Exception {
-        ledger.record(dues(alex, 5000));
+        ledger.record(dues(alex, 5000), A);
         assertEquals(5000, ledger.getBalance(alex.getId()));
         assertEquals(0, ledger.getBalance(sam.getId()));
         assertEquals(5000, ledger.getClubTotal());
@@ -61,17 +68,17 @@ class LedgerTest {
 
     @Test
     void expenseDecreasesBalance() throws Exception {
-        ledger.record(dues(alex, 5000));
-        ledger.record(new Expense(DAY, 1250, Category.FOOD, alex.getId(), "pizza"));
+        ledger.record(dues(alex, 5000), A);
+        ledger.record(new Expense(DAY, 1250, Category.FOOD, alex.getId(), "pizza"), A);
         assertEquals(3750, ledger.getBalance(alex.getId()));
         assertEquals(3750, ledger.getClubTotal());
     }
 
     @Test
     void cannotSpendMoreThanMemberHolds() throws Exception {
-        ledger.record(dues(alex, 1000));
+        ledger.record(dues(alex, 1000), A);
         InsufficientFundsException e = assertThrows(InsufficientFundsException.class,
-                () -> ledger.record(new Expense(DAY, 1001, Category.FOOD, alex.getId(), "")));
+                () -> ledger.record(new Expense(DAY, 1001, Category.FOOD, alex.getId(), ""), A));
         assertEquals(1, e.getShortfallCents());
         assertEquals(1000, ledger.getBalance(alex.getId()));
         assertEquals(1, ledger.getAllTransactions().size());
@@ -79,15 +86,15 @@ class LedgerTest {
 
     @Test
     void canSpendExactlyWhatMemberHolds() throws Exception {
-        ledger.record(dues(alex, 1000));
-        ledger.record(new Expense(DAY, 1000, Category.FOOD, alex.getId(), ""));
+        ledger.record(dues(alex, 1000), A);
+        ledger.record(new Expense(DAY, 1000, Category.FOOD, alex.getId(), ""), A);
         assertEquals(0, ledger.getBalance(alex.getId()));
     }
 
     @Test
     void transferMovesMoneyButKeepsClubTotal() throws Exception {
-        ledger.record(dues(alex, 3000));
-        ledger.record(new Transfer(DAY, 1000, alex.getId(), sam.getId(), "handover"));
+        ledger.record(dues(alex, 3000), A);
+        ledger.record(new Transfer(DAY, 1000, alex.getId(), sam.getId(), "handover"), A);
         assertEquals(2000, ledger.getBalance(alex.getId()));
         assertEquals(1000, ledger.getBalance(sam.getId()));
         assertEquals(3000, ledger.getClubTotal());
@@ -96,37 +103,37 @@ class LedgerTest {
     @Test
     void cannotTransferMoreThanHeld() {
         assertThrows(InsufficientFundsException.class,
-                () -> ledger.record(new Transfer(DAY, 1, alex.getId(), sam.getId(), "")));
+                () -> ledger.record(new Transfer(DAY, 1, alex.getId(), sam.getId(), ""), A));
     }
 
     @Test
     void cannotTransferToSelf() throws Exception {
-        ledger.record(dues(alex, 1000));
+        ledger.record(dues(alex, 1000), A);
         assertThrows(ValidationException.class,
-                () -> ledger.record(new Transfer(DAY, 100, alex.getId(), alex.getId(), "")));
+                () -> ledger.record(new Transfer(DAY, 100, alex.getId(), alex.getId(), ""), A));
     }
 
     @Test
     void rejectsZeroAndNegativeAmounts() {
-        assertThrows(ValidationException.class, () -> ledger.record(dues(alex, 0)));
-        assertThrows(ValidationException.class, () -> ledger.record(dues(alex, -500)));
+        assertThrows(ValidationException.class, () -> ledger.record(dues(alex, 0), A));
+        assertThrows(ValidationException.class, () -> ledger.record(dues(alex, -500), A));
         assertTrue(ledger.getAllTransactions().isEmpty());
     }
 
     @Test
     void rejectsFutureDatesAndWrongCategory() {
         assertThrows(ValidationException.class, () -> ledger.record(
-                new Income(LocalDate.now().plusDays(1), 100, Category.DUES, alex.getId(), "")));
+                new Income(LocalDate.now().plusDays(3), 100, Category.DUES, alex.getId(), ""), A));
         assertThrows(ValidationException.class, () -> ledger.record(
-                new Income(DAY, 100, Category.FOOD, alex.getId(), "")));
+                new Income(DAY, 100, Category.FOOD, alex.getId(), ""), A));
     }
 
     @Test
     void voidingKeepsRecordAndRestoresBalance() throws Exception {
-        ledger.record(dues(alex, 2000));
+        ledger.record(dues(alex, 2000), A);
         Expense e = new Expense(DAY, 500, Category.SUPPLIES, alex.getId(), "placards");
-        ledger.record(e);
-        ledger.voidTransaction(e.getId(), "duplicate");
+        ledger.record(e, A);
+        ledger.voidTransaction(e.getId(), "duplicate", A);
         assertEquals(2000, ledger.getBalance(alex.getId()));
         assertEquals(2, ledger.getAllTransactions().size());
         assertTrue(ledger.getTransaction(e.getId()).isVoided());
@@ -136,18 +143,18 @@ class LedgerTest {
     @Test
     void cannotVoidIncomeThatWasAlreadySpent() throws Exception {
         Income in = dues(alex, 1000);
-        ledger.record(in);
-        ledger.record(new Expense(DAY, 800, Category.FOOD, alex.getId(), ""));
-        assertThrows(InsufficientFundsException.class, () -> ledger.voidTransaction(in.getId(), ""));
+        ledger.record(in, A);
+        ledger.record(new Expense(DAY, 800, Category.FOOD, alex.getId(), ""), A);
+        assertThrows(InsufficientFundsException.class, () -> ledger.voidTransaction(in.getId(), "", A));
         assertFalse(ledger.getTransaction(in.getId()).isVoided());
     }
 
     @Test
     void editingKeepsOldVersionInHistory() throws Exception {
         Income original = dues(alex, 1000);
-        ledger.record(original);
+        ledger.record(original, A);
         Income corrected = dues(alex, 1500);
-        ledger.edit(original.getId(), corrected, "typo");
+        ledger.edit(original.getId(), corrected, "typo", A);
 
         assertEquals(1500, ledger.getBalance(alex.getId()));
         assertEquals(2, ledger.getAllTransactions().size());
@@ -155,47 +162,48 @@ class LedgerTest {
         assertEquals(original.getId(), corrected.getReplacesId());
         assertEquals(corrected.getId(), ledger.findReplacement(original.getId()));
         assertEquals("Edited", ledger.getHistory().get(0).action());
-        assertThrows(ValidationException.class, () -> ledger.edit(original.getId(), dues(alex, 1), ""));
+        assertEquals(A, ledger.getHistory().get(0).actor());
+        assertThrows(ValidationException.class, () -> ledger.edit(original.getId(), dues(alex, 1), "", A));
     }
 
     @Test
     void editThatWouldOverspendIsRejected() throws Exception {
-        ledger.record(dues(alex, 1000));
+        ledger.record(dues(alex, 1000), A);
         Expense e = new Expense(DAY, 400, Category.FOOD, alex.getId(), "");
-        ledger.record(e);
+        ledger.record(e, A);
         assertThrows(InsufficientFundsException.class,
-                () -> ledger.edit(e.getId(), new Expense(DAY, 1200, Category.FOOD, alex.getId(), ""), ""));
+                () -> ledger.edit(e.getId(), new Expense(DAY, 1200, Category.FOOD, alex.getId(), ""), "", A));
         assertEquals(600, ledger.getBalance(alex.getId()));
         assertFalse(e.isVoided());
     }
 
     @Test
     void memberRules() throws Exception {
-        assertThrows(ValidationException.class, () -> ledger.addMember("  "));
-        assertThrows(ValidationException.class, () -> ledger.addMember("alex"));
+        assertThrows(ValidationException.class, () -> ledger.addMember("  ", A));
+        assertThrows(ValidationException.class, () -> ledger.addMember("alex", A));
 
-        ledger.record(dues(sam, 100));
-        assertThrows(ValidationException.class, () -> ledger.removeMember(sam.getId()));
+        ledger.record(dues(sam, 100), A);
+        assertThrows(ValidationException.class, () -> ledger.removeMember(sam.getId(), A));
 
-        ledger.removeMember(alex.getId());
+        ledger.removeMember(alex.getId(), A);
         assertEquals(List.of(sam), ledger.getActiveMembers());
-        assertThrows(ValidationException.class, () -> ledger.record(dues(alex, 100)));
+        assertThrows(ValidationException.class, () -> ledger.record(dues(alex, 100), A));
 
-        Member back = ledger.addMember("Alex");
+        Member back = ledger.addMember("Alex", A);
         assertEquals(alex.getId(), back.getId());
         assertEquals(2, ledger.getActiveMembers().size());
     }
 
     @Test
     void dataSurvivesRestart() throws Exception {
-        ledger.record(dues(alex, 2500));
-        ledger.record(new Transfer(DAY, 1000, alex.getId(), sam.getId(), ""));
+        ledger.record(dues(alex, 2500), A);
+        ledger.record(new Transfer(DAY, 1000, alex.getId(), sam.getId(), ""), A);
         Expense e = new Expense(DAY, 300, Category.TRAVEL, sam.getId(), "bus");
-        ledger.record(e);
-        ledger.voidTransaction(e.getId(), "");
+        ledger.record(e, A);
+        ledger.voidTransaction(e.getId(), "", A);
         db.close();
 
-        db = new DatabaseManager(tempDir.resolve("test.db"));
+        db = openDatabase();
         Ledger reopened = new Ledger(db);
         assertEquals(1500, reopened.getBalance(alex.getId()));
         assertEquals(1000, reopened.getBalance(sam.getId()));
@@ -206,9 +214,9 @@ class LedgerTest {
 
     @Test
     void filterAndSort() throws Exception {
-        ledger.record(new Income(DAY.minusDays(2), 3000, Category.DUES, alex.getId(), ""));
-        ledger.record(new Income(DAY.minusDays(1), 2000, Category.FUNDRAISING, sam.getId(), "bake sale"));
-        ledger.record(new Expense(DAY, 500, Category.FOOD, alex.getId(), "snacks"));
+        ledger.record(new Income(DAY.minusDays(2), 3000, Category.DUES, alex.getId(), ""), A);
+        ledger.record(new Income(DAY.minusDays(1), 2000, Category.FUNDRAISING, sam.getId(), "bake sale"), A);
+        ledger.record(new Expense(DAY, 500, Category.FOOD, alex.getId(), "snacks"), A);
 
         List<Transaction> alexOnly = ledger.filter(new TransactionFilter().member(alex.getId()), SortOrder.NEWEST);
         assertEquals(2, alexOnly.size());
@@ -225,12 +233,12 @@ class LedgerTest {
 
     @Test
     void categoryReportUsesOnlyActiveTransactions() throws Exception {
-        ledger.record(dues(alex, 4000));
-        ledger.record(new Expense(DAY, 1000, Category.FOOD, alex.getId(), ""));
+        ledger.record(dues(alex, 4000), A);
+        ledger.record(new Expense(DAY, 1000, Category.FOOD, alex.getId(), ""), A);
         Expense voided = new Expense(DAY, 700, Category.FOOD, alex.getId(), "");
-        ledger.record(voided);
-        ledger.voidTransaction(voided.getId(), "");
-        ledger.record(new Transfer(DAY, 500, alex.getId(), sam.getId(), ""));
+        ledger.record(voided, A);
+        ledger.voidTransaction(voided.getId(), "", A);
+        ledger.record(new Transfer(DAY, 500, alex.getId(), sam.getId(), ""), A);
 
         List<SummaryRow> rows = ledger.summaryByCategory();
         assertEquals(2, rows.size());

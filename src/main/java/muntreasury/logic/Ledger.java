@@ -9,10 +9,9 @@ import muntreasury.model.Transaction;
 import muntreasury.model.TransactionType;
 import muntreasury.model.Transfer;
 
-import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +20,8 @@ import java.util.Map;
 /**
  * The club's books: members, every transaction ever recorded, and each member's balance.
  * All changes go through here so the rules (no negative amounts, no overspending) are always checked.
+ * The website can have several visitors at once, so every public method is synchronized:
+ * only one request reads or changes the books at a time.
  */
 public class Ledger {
     private static final int MAX_NAME_LENGTH = 60;
@@ -30,7 +31,6 @@ public class Ledger {
     private final Map<Integer, Member> members = new LinkedHashMap<>();
     private final ArrayList<Transaction> transactions = new ArrayList<>();
     private final HashMap<Integer, Long> balances = new HashMap<>();
-    private final List<Runnable> listeners = new ArrayList<>();
 
     public Ledger(DatabaseManager db) {
         this.db = db;
@@ -39,17 +39,6 @@ public class Ledger {
         }
         transactions.addAll(db.loadTransactions());
         recalculate();
-    }
-
-    /** Registers code to run whenever anything changes, e.g. to refresh the screen. */
-    public void addChangeListener(Runnable listener) {
-        listeners.add(listener);
-    }
-
-    private void fireChanged() {
-        for (Runnable listener : listeners) {
-            listener.run();
-        }
     }
 
     // ---------- Balances ----------
@@ -69,12 +58,12 @@ public class Ledger {
         balances.putAll(computeBalances(transactions));
     }
 
-    public long getBalance(int memberId) {
+    public synchronized long getBalance(int memberId) {
         return balances.getOrDefault(memberId, 0L);
     }
 
     /** Total money the club has, across every member. */
-    public long getClubTotal() {
+    public synchronized long getClubTotal() {
         long total = 0;
         for (long cents : balances.values()) {
             total += cents;
@@ -85,7 +74,7 @@ public class Ledger {
     // ---------- Members ----------
 
     /** Current members, sorted by name. */
-    public List<Member> getActiveMembers() {
+    public synchronized List<Member> getActiveMembers() {
         List<Member> result = new ArrayList<>();
         for (Member m : members.values()) {
             if (m.isActive()) {
@@ -96,16 +85,16 @@ public class Ledger {
         return result;
     }
 
-    public Member getMember(int id) {
+    public synchronized Member getMember(int id) {
         return members.get(id);
     }
 
-    public String memberName(int id) {
+    public synchronized String memberName(int id) {
         Member m = members.get(id);
         return m == null ? "#" + id : m.getName();
     }
 
-    public Member addMember(String name) throws ValidationException {
+    public synchronized Member addMember(String name, String actor) throws ValidationException {
         String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ");
         if (clean.isEmpty()) {
             throw new ValidationException("Enter the member's name.");
@@ -121,20 +110,18 @@ public class Ledger {
                 // Someone who was removed before: bring them back so their history stays linked
                 db.setMemberActive(m.getId(), true);
                 m.setActive(true);
-                db.logHistory("Member re-added", null, m.getName());
-                fireChanged();
+                db.logHistory(actor, "Member re-added", null, m.getName());
                 return m;
             }
         }
         Member added = db.insertMember(clean);
         members.put(added.getId(), added);
-        db.logHistory("Member added", null, clean);
-        fireChanged();
+        db.logHistory(actor, "Member added", null, clean);
         return added;
     }
 
     /** Removes a member. They must hand over all club money they hold first. */
-    public void removeMember(int memberId) throws ValidationException {
+    public synchronized void removeMember(int memberId, String actor) throws ValidationException {
         Member m = requireActiveMember(memberId, "Member");
         long balance = getBalance(memberId);
         if (balance != 0) {
@@ -143,18 +130,17 @@ public class Ledger {
         }
         db.setMemberActive(memberId, false);
         m.setActive(false);
-        db.logHistory("Member removed", null, m.getName());
-        fireChanged();
+        db.logHistory(actor, "Member removed", null, m.getName());
     }
 
     // ---------- Transactions ----------
 
     /** Every transaction, including voided ones, oldest first. */
-    public List<Transaction> getAllTransactions() {
-        return Collections.unmodifiableList(transactions);
+    public synchronized List<Transaction> getAllTransactions() {
+        return List.copyOf(transactions);
     }
 
-    public Transaction getTransaction(int id) {
+    public synchronized Transaction getTransaction(int id) {
         for (Transaction t : transactions) {
             if (t.getId() == id) {
                 return t;
@@ -164,25 +150,24 @@ public class Ledger {
     }
 
     /** Records a new income, expense or transfer after checking it is valid. */
-    public void record(Transaction t) throws LedgerException {
+    public synchronized void record(Transaction t, String actor) throws LedgerException {
         validate(t);
         HashMap<Integer, Long> after = computeBalances(transactions);
         t.applyTo(after);
         checkNoNegativeBalances(after, t, true);
         db.inTransaction(() -> {
             db.insertTransaction(t);
-            db.logHistory("Added", t.getId(), describe(t));
+            db.logHistory(actor, "Added", t.getId(), describe(t));
         });
         transactions.add(t);
         recalculate();
-        fireChanged();
     }
 
     /**
      * Replaces a transaction with a corrected version. The old one is kept, marked as voided,
      * and the new one remembers which one it replaced, so nothing is lost.
      */
-    public void edit(int oldId, Transaction replacement, String reason) throws LedgerException {
+    public synchronized void edit(int oldId, Transaction replacement, String reason, String actor) throws LedgerException {
         Transaction old = requireCurrentTransaction(oldId);
         validate(replacement);
         List<Transaction> candidate = new ArrayList<>(transactions);
@@ -195,31 +180,29 @@ public class Ledger {
         db.inTransaction(() -> {
             db.markVoided(oldId);
             db.insertTransaction(replacement);
-            db.logHistory("Edited", replacement.getId(), details);
+            db.logHistory(actor, "Edited", replacement.getId(), details);
         });
         old.setVoided(true);
         transactions.add(replacement);
         recalculate();
-        fireChanged();
     }
 
     /** Cancels a transaction. It stays in the records, marked as voided. */
-    public void voidTransaction(int id, String reason) throws LedgerException {
+    public synchronized void voidTransaction(int id, String reason, String actor) throws LedgerException {
         Transaction t = requireCurrentTransaction(id);
         List<Transaction> candidate = new ArrayList<>(transactions);
         candidate.remove(t);
         checkNoNegativeBalances(computeBalances(candidate), null, false);
         db.inTransaction(() -> {
             db.markVoided(id);
-            db.logHistory("Voided", id, describe(t) + reasonSuffix(reason));
+            db.logHistory(actor, "Voided", id, describe(t) + reasonSuffix(reason));
         });
         t.setVoided(true);
         recalculate();
-        fireChanged();
     }
 
     /** The id of the transaction that replaced this one, or null if it was not edited. */
-    public Integer findReplacement(int id) {
+    public synchronized Integer findReplacement(int id) {
         for (Transaction t : transactions) {
             if (t.getReplacesId() != null && t.getReplacesId() == id) {
                 return t.getId();
@@ -229,7 +212,7 @@ public class Ledger {
     }
 
     /** A short status for the table: Active, Voided, or Edited. */
-    public String statusOf(Transaction t) {
+    public synchronized String statusOf(Transaction t) {
         if (t.isVoided()) {
             Integer replacement = findReplacement(t.getId());
             return replacement != null ? "Edited (see #" + replacement + ")" : "Voided";
@@ -237,7 +220,7 @@ public class Ledger {
         return t.getReplacesId() != null ? "Corrects #" + t.getReplacesId() : "Active";
     }
 
-    public List<Transaction> filter(TransactionFilter filter, SortOrder order) {
+    public synchronized List<Transaction> filter(TransactionFilter filter, SortOrder order) {
         List<Transaction> result = new ArrayList<>();
         for (Transaction t : transactions) {
             if (filter.matches(t, this::memberName)) {
@@ -248,7 +231,7 @@ public class Ledger {
         return result;
     }
 
-    public String describeMembers(Transaction t) {
+    public synchronized String describeMembers(Transaction t) {
         if (t instanceof Transfer) {
             Transfer tr = (Transfer) t;
             return memberName(tr.getFromMemberId()) + " → " + memberName(tr.getToMemberId());
@@ -256,7 +239,7 @@ public class Ledger {
         return memberName(t.getMemberId());
     }
 
-    public String describe(Transaction t) {
+    public synchronized String describe(Transaction t) {
         StringBuilder sb = new StringBuilder()
                 .append(t.getType().getLabel()).append(' ')
                 .append(Money.format(t.getAmountCents())).append(", ")
@@ -271,20 +254,16 @@ public class Ledger {
 
     // ---------- Reports and history ----------
 
-    public List<SummaryRow> summaryByCategory() {
+    public synchronized List<SummaryRow> summaryByCategory() {
         return db.summaryByCategory();
     }
 
-    public List<SummaryRow> summaryByMonth() {
+    public synchronized List<SummaryRow> summaryByMonth() {
         return db.summaryByMonth();
     }
 
-    public List<HistoryEntry> getHistory() {
+    public synchronized List<HistoryEntry> getHistory() {
         return db.loadHistory();
-    }
-
-    public Path getDataFile() {
-        return db.getFile();
     }
 
     // ---------- Validation ----------
@@ -293,7 +272,8 @@ public class Ledger {
         if (t.getDate() == null) {
             throw new ValidationException("Enter a date.");
         }
-        if (t.getDate().isAfter(LocalDate.now())) {
+        // The server runs in UTC while club members may be in any time zone, so allow "tomorrow" in UTC
+        if (t.getDate().isAfter(LocalDate.now(ZoneOffset.UTC).plusDays(1))) {
             throw new ValidationException("The date can't be in the future.");
         }
         if (t.getAmountCents() <= 0) {

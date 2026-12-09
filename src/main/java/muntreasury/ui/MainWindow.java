@@ -146,7 +146,7 @@ public class MainWindow extends JFrame {
         titles.setLayout(new BoxLayout(titles, BoxLayout.Y_AXIS));
         JLabel title = new JLabel("MUN Treasury");
         title.setFont(Theme.scaled(title.getFont(), 10, Font.BOLD));
-        JLabel subtitle = new JLabel("Model UN club funds: who holds what, and where it went");
+        JLabel subtitle = new JLabel("Model UN club transaction history");
         subtitle.setForeground(Theme.muted());
         titles.add(title);
         titles.add(subtitle);
